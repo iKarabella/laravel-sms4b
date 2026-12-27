@@ -1,0 +1,53 @@
+{
+    "name": "karabella/laravel-sms4b",
+    "description": "SMS4B client for Laravel: SMS sending and phone verification by incoming call (WaitCall)",
+    "keywords": ["laravel", "sms", "sms4b", "waitcall", "phone-verification"],
+    "type": "library",
+    "license": "MIT",
+    "homepage": "https://github.com/karabella/laravel-sms4b",
+    "authors": [
+        { "name": "Karabella" }
+    ],
+    "require": {
+        "php": "^8.2",
+        "guzzlehttp/guzzle": "^7.2",
+        "illuminate/cache": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/contracts": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/database": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/http": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/support": "^10.0|^11.0|^12.0|^13.0",
+        "illuminate/validation": "^10.0|^11.0|^12.0|^13.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^8.0|^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^10.5|^11.5|^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Karabella\\Sms4b\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Karabella\\Sms4b\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Karabella\\Sms4b\\Sms4bServiceProvider"
+            ],
+            "aliases": {
+                "Sms4b": "Karabella\\Sms4b\\Facades\\Sms4b"
+            }
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
