@@ -13,6 +13,8 @@ use Karabella\Sms4b\Models\WaitCall;
 final class WaitCallServiceTest extends TestCase
 {
     private const PHONE = '+79991112233';
+    private const EXTERNAL_ID = '01arz3ndektsv4rrffq69g5fav';
+    private const ULID_PATTERN = '/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/i';
 
     public function test_init_creates_active_record_and_returns_payload(): void
     {
@@ -24,6 +26,8 @@ final class WaitCallServiceTest extends TestCase
         $this->assertNotNull($payload['expires_at']);
 
         $waitcall = WaitCall::query()->firstOrFail();
+        $this->assertIsString($waitcall->id);
+        $this->assertMatchesRegularExpression(self::ULID_PATTERN, $waitcall->id);
         $this->assertSame(self::PHONE, $waitcall->phone);
         $this->assertSame('pending', $waitcall->status);
         $this->assertSame('evt-1', $waitcall->event_id);
@@ -60,18 +64,21 @@ final class WaitCallServiceTest extends TestCase
     {
         $this->fakeProvider();
         Sms4b::waitcall(self::PHONE);
-        $id = (int) WaitCall::query()->firstOrFail()->id;
+        $id = WaitCall::query()->firstOrFail()->id;
+
+        $this->assertMatchesRegularExpression(self::ULID_PATTERN, $id);
 
         $response = Sms4b::waitcallHandleWebhook($this->signedRequest([
             'external_id'  => $id,
             'phone'        => self::PHONE,
-            'status'       => 'CONFIRMED',
+            'status'       => 'confirmed',
             'confirmed_at' => now()->toIso8601String(),
         ]));
 
         $this->assertSame(204, $response->getStatusCode());
 
         $waitcall = WaitCall::query()->findOrFail($id);
+        $this->assertSame($id, $waitcall->id);
         $this->assertSame('confirmed', $waitcall->status);
         $this->assertNotNull($waitcall->confirmed_at);
         $this->assertNotNull($waitcall->closed_at);
@@ -80,7 +87,7 @@ final class WaitCallServiceTest extends TestCase
     public function test_webhook_with_invalid_signature_is_rejected(): void
     {
         $request = $this->signedRequest(
-            ['external_id' => 1, 'phone' => self::PHONE, 'status' => 'confirmed'],
+            ['external_id' => self::EXTERNAL_ID, 'phone' => self::PHONE, 'status' => 'confirmed'],
             'wrong-secret'
         );
 
@@ -89,7 +96,7 @@ final class WaitCallServiceTest extends TestCase
 
     public function test_webhook_replay_is_rejected(): void
     {
-        $payload = ['external_id' => 1, 'phone' => self::PHONE, 'status' => 'pending'];
+        $payload = ['external_id' => self::EXTERNAL_ID, 'phone' => self::PHONE, 'status' => 'pending'];
         $nonce   = bin2hex(random_bytes(16));
 
         $first  = Sms4b::waitcallHandleWebhook($this->signedRequest($payload, 'test-secret', $nonce));

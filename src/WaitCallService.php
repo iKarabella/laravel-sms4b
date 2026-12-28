@@ -167,7 +167,7 @@ final class WaitCallService implements PhoneVerifier
         }
 
         $data = Validator::make($request->all(), [
-            'external_id'  => ['required', 'numeric'],
+            'external_id'  => ['required', 'string', 'ulid'],
             'phone'        => ['required', 'string', 'max:32'],
             'status'       => ['required', 'string', 'max:32'],
             'confirmed_at' => ['nullable', 'date'],
@@ -191,14 +191,14 @@ final class WaitCallService implements PhoneVerifier
 
         try {
             $updated = $this->query()
-                ->whereKey((int) $data['external_id'])
+                ->whereKey((string) $data['external_id'])
                 ->whereIn('phone', $candidates)
                 ->whereNull('closed_at')
                 ->whereNotNull('call_to')
                 ->update($updates);
         } catch (Throwable $e) {
             $this->log->error('WaitCall: не удалось обновить запись в БД', [
-                'external_id' => (int) $data['external_id'],
+                'external_id' => (string) $data['external_id'],
                 'exception'   => $e->getMessage(),
             ]);
 
@@ -207,7 +207,7 @@ final class WaitCallService implements PhoneVerifier
 
         if ($updated === 0) {
             $this->log->warning('WaitCall: вебхук не обновил активную запись', [
-                'external_id' => (int) $data['external_id'],
+                'external_id' => (string) $data['external_id'],
                 'status'      => $status,
                 'phone'       => Phone::mask((string) $data['phone']),
             ]);
@@ -292,6 +292,7 @@ final class WaitCallService implements PhoneVerifier
         return [
             'call_to'    => $waitcall->call_to,
             'expires_at' => $waitcall->expires_at,
+            'code'       => $waitcall->id
         ];
     }
 }

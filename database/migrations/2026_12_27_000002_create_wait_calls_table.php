@@ -15,7 +15,7 @@ return new class extends Migration
         }
 
         Schema::create('wait_calls', function (Blueprint $table) {
-            $table->id();
+            $table->ulid('id')->primary();
             $table->unsignedBigInteger('user_id')->nullable()->index();
             $table->string('phone', 32);
             $table->string('call_to', 32)->nullable();
