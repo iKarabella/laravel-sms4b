@@ -5,6 +5,10 @@
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/ikarabella/laravel-sms4b",
+    "support": {
+        "issues": "https://github.com/ikarabella/laravel-sms4b/issues",
+        "source": "https://github.com/ikarabella/laravel-sms4b"
+    },
     "authors": [
         { "name": "Karabella" }
     ],
@@ -47,7 +51,5 @@
     },
     "config": {
         "sort-packages": true
-    },
-    "minimum-stability": "stable",
-    "prefer-stable": true
+    }
 }

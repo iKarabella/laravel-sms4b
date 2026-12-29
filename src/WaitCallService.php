@@ -25,7 +25,7 @@ final class WaitCallService implements PhoneVerifier
 {
     /** Терминальные статусы: запись больше не активна и вебхук обязан её закрыть. */
     private const TERMINAL_STATUSES = [
-        'confirmed', 'failed', 'expired', 'cancel', 'canceled', 'cancelled', 'rejected', 'timeout',
+        'confirmed', 'failed', 'expired', 'payment_failed', 'provider_failed', 'cancelled', 'rejected', 'timeout', 'uncertain',
     ];
 
     private readonly string $url;
@@ -41,12 +41,14 @@ final class WaitCallService implements PhoneVerifier
     /**
      * Инициализация проверки телефона звонком.
      *
-     * @return array{call_to: string, expires_at: \DateTimeInterface}
+     * @return array{call_to: string, expires_at: \DateTimeInterface, code: string}
      *
      * @throws Sms4bConnectionException|Sms4bProviderException|Sms4bException
      */
     public function init(string $phone, ?string $service = null, ?int $userId = null): array
     {
+        $this->assertConfigured();
+
         $phone   = Phone::normalize($phone);
         $service = $service ?? '';
 
@@ -54,7 +56,6 @@ final class WaitCallService implements PhoneVerifier
             return $this->payload($existing);
         }
 
-        $this->assertConfigured();
         $this->closeStale($phone, $service, $userId);
 
         try {
@@ -108,7 +109,7 @@ final class WaitCallService implements PhoneVerifier
         $data   = is_array($answer) ? ($answer['data'] ?? null) : null;
 
         if (
-            $response->status() !== 201 ||
+            $response->status() != 201 ||
             !is_array($data) ||
             empty($data['call_to']) ||
             empty($data['expires_at'])
@@ -163,6 +164,7 @@ final class WaitCallService implements PhoneVerifier
         }
 
         if (!$valid) {
+            $this->log->critical('SMS4B webhook: неверная подпись запроса.');
             return new Response('', 401);
         }
 
@@ -190,12 +192,25 @@ final class WaitCallService implements PhoneVerifier
         ])));
 
         try {
-            $updated = $this->query()
-                ->whereKey((string) $data['external_id'])
-                ->whereIn('phone', $candidates)
-                ->whereNull('closed_at')
-                ->whereNotNull('call_to')
-                ->update($updates);
+            $connection = $this->query()->getModel()->getConnection();
+
+            /** @var WaitCall|null $waitcall */
+            $waitcall = $connection->transaction(function () use ($data, $candidates, $updates): ?WaitCall {
+                /** @var WaitCall|null $waitcall */
+                $waitcall = $this->query()
+                    ->whereKey((string) $data['external_id'])
+                    ->whereIn('phone', $candidates)
+                    ->whereNull('closed_at')
+                    ->whereNotNull('call_to')
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($waitcall === null) return null;
+
+                $waitcall->forceFill($updates)->save();
+
+                return $waitcall;
+            });
         } catch (Throwable $e) {
             $this->log->error('WaitCall: не удалось обновить запись в БД', [
                 'external_id' => (string) $data['external_id'],
@@ -205,7 +220,7 @@ final class WaitCallService implements PhoneVerifier
             return new Response('', 500);
         }
 
-        if ($updated === 0) {
+        if ($waitcall === null) {
             $this->log->warning('WaitCall: вебхук не обновил активную запись', [
                 'external_id' => (string) $data['external_id'],
                 'status'      => $status,
@@ -260,7 +275,7 @@ final class WaitCallService implements PhoneVerifier
         $this->scoped($phone, $service, $userId)
             ->where(function ($q) {
                 $q->where('expires_at', '<=', Carbon::now())
-                    ->orWhereIn('status', self::TERMINAL_STATUSES);
+                  ->orWhereIn('status', self::TERMINAL_STATUSES);
             })
             ->update(['closed_at' => Carbon::now()]);
     }
