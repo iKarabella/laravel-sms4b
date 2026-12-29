@@ -10,6 +10,8 @@ use Illuminate\Http\Response;
 interface PhoneVerifier
 {
     public function init(string $phone, ?string $service = null, ?int $userId = null): array;
+    
+    public function checkWaitCallStatus(string $waitcall_id): array;
 
     public function handleWebhook(Request $request): Response;
 }

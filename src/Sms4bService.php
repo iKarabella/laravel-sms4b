@@ -33,4 +33,9 @@ class Sms4bService
     {
         return $this->waitCall->handleWebhook($request);
     }
+
+    public function checkWaitCallStatus(string $waitcall_id): array
+    {
+        return $this->waitCall->checkWaitCallStatus($waitcall_id);
+    }
 }

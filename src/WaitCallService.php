@@ -147,6 +147,172 @@ final class WaitCallService implements PhoneVerifier
     }
 
     /**
+     * Проверка статуса WaitCall.
+     *
+     * Терминальные записи не запрашиваются у провайдера — возвращается сохранённый статус.
+     * Для активных записей актуальное состояние запрашивается по event_id и сохраняется
+     * в модель так же, как при обработке вебхука.
+     *
+     * @return array{result: bool, status: string|null, waitcall_id: string}
+     * @throws Sms4bException
+     */
+    public function checkWaitCallStatus(string $waitcall_id): array
+    {
+        $this->assertConfigured();
+
+        /** @var WaitCall|null $waitcall */
+        $waitcall = $this->query()->whereKey($waitcall_id)->first();
+
+        if ($waitcall === null) {
+            throw new Sms4bException('Запрос подтверждения не найден');
+        }
+
+        $currentStatus = $waitcall->status !== null ? Str::lower((string) $waitcall->status) : null;
+
+        // Терминальный статус — запись уже закрыта, запрос к провайдеру не нужен.
+        if ($currentStatus !== null && in_array($currentStatus, self::TERMINAL_STATUSES, true)) {
+            return [
+                'result'      => true,
+                'status'      => $currentStatus,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        // В event_id хранится id операции у провайдера (data.id из ответа на создание).
+        $eventId = $waitcall->event_id !== null ? (string) $waitcall->event_id : '';
+
+        if ($eventId === '') {
+            $this->log->warning('WaitCall: отсутствует event_id для проверки статуса', [
+                'waitcall_id' => $waitcall->id,
+            ]);
+
+            return [
+                'result'      => false,
+                'status'      => null,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        try {
+            $response = Http::withHeaders([
+                    'Authorization' => $this->config->token,
+                ])
+                ->acceptJson()
+                ->timeout($this->config->timeout)
+                ->connectTimeout($this->config->connectTimeout)
+                ->get($this->url . '/' . rawurlencode($eventId));
+        } catch (ConnectionException $e) {
+            $this->log->error('WaitCall: ошибка соединения при проверке статуса', [
+                'waitcall_id' => $waitcall->id,
+                'exception'   => $e->getMessage(),
+            ]);
+
+            return [
+                'result'      => false,
+                'status'      => null,
+                'waitcall_id' => $waitcall_id,
+            ];
+        } catch (Throwable $e) {
+            $this->log->error('WaitCall: ошибка выполнения запроса статуса', [
+                'waitcall_id' => $waitcall->id,
+                'exception'   => $e->getMessage(),
+            ]);
+
+            return [
+                'result'      => false,
+                'status'      => null,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        $answer = $response->json();
+        $data   = is_array($answer) ? ($answer['data'] ?? null) : null;
+
+        if (
+            $response->status() !== 200 ||
+            !is_array($data) ||
+            empty($data['status'])
+        ) {
+            $this->log->error('WaitCall: некорректный ответ провайдера при проверке статуса', [
+                'waitcall_id' => $waitcall->id,
+                'http_status' => $response->status(),
+                'answer'      => is_array($answer) ? $answer : mb_substr((string) $response->body(), 0, 500),
+            ]);
+
+            return [
+                'result'      => false,
+                'status'      => null,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        $status      = Str::lower((string) $data['status']);
+        $confirmedAt = !empty($data['confirmed_at']) ? $this->toAppTime((string) $data['confirmed_at']) : null;
+
+        $updates = ['status' => $status];
+        if ($confirmedAt !== null) {
+            $updates['confirmed_at'] = $confirmedAt;
+        }
+        if ($confirmedAt !== null || in_array($status, self::TERMINAL_STATUSES, true)) {
+            $updates['closed_at'] = Carbon::now();
+        }
+
+        try {
+            $connection = $this->query()->getModel()->getConnection();
+
+            /** @var WaitCall|null $updated */
+            $updated = $connection->transaction(function () use ($waitcall, $updates): ?WaitCall {
+                /** @var WaitCall|null $fresh */
+                $fresh = $this->query()
+                    ->whereKey($waitcall->getKey())
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($fresh === null) {
+                    return null;
+                }
+
+                $freshStatus = $fresh->status !== null ? Str::lower((string) $fresh->status) : null;
+
+                // Запись уже закрыта терминальным статусом (например, вебхуком) — не перетираем.
+                if ($freshStatus !== null && in_array($freshStatus, self::TERMINAL_STATUSES, true)) {
+                    return $fresh;
+                }
+
+                $fresh->forceFill($updates)->save();
+
+                return $fresh;
+            });
+        } catch (Throwable $e) {
+            $this->log->error('WaitCall: не удалось обновить статус в БД', [
+                'waitcall_id' => $waitcall->id,
+                'exception'   => $e->getMessage(),
+            ]);
+
+            // Ответ провайдера получен — возвращаем статус, даже если сохранить не удалось.
+            return [
+                'result'      => true,
+                'status'      => $status,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        if ($updated === null) {
+            return [
+                'result'      => true,
+                'status'      => $status,
+                'waitcall_id' => $waitcall_id,
+            ];
+        }
+
+        return [
+            'result'      => true,
+            'status'      => $updated->status !== null ? Str::lower((string) $updated->status) : $status,
+            'waitcall_id' => $waitcall_id,
+        ];
+    }
+
+    /**
      * Вебхук провайдера.
      *
      * Ответы: 204 — обработано (в том числе повторно), 401 — неверная подпись/replay,

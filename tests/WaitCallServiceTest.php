@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Http;
 use Karabella\Sms4b\Exceptions\Sms4bProviderException;
 use Karabella\Sms4b\Facades\Sms4b;
 use Karabella\Sms4b\Models\WaitCall;
+use Karabella\Sms4b\Exceptions\Sms4bException;
 
 final class WaitCallServiceTest extends TestCase
 {
@@ -106,18 +107,6 @@ final class WaitCallServiceTest extends TestCase
         $this->assertSame(401, $second->getStatusCode());
     }
 
-    private function fakeProvider(): void
-    {
-        Http::fake(['*' => Http::response([
-            'data' => [
-                'id'         => 'evt-1',
-                'call_to'    => '78005553535',
-                'status'     => 'PENDING',
-                'expires_at' => now()->addMinutes(5)->toIso8601String(),
-            ],
-        ], 201)]);
-    }
-
     private function signedRequest(array $payload, string $secret = 'test-secret', ?string $nonce = null): Request
     {
         $body      = (string) json_encode($payload);
@@ -132,5 +121,169 @@ final class WaitCallServiceTest extends TestCase
             'HTTP_X_SMS4B_NONCE'     => $nonce,
             'HTTP_X_SMS4B_SIGNATURE' => $signature,
         ], $body);
+    }
+
+    public function test_check_status_updates_record_and_returns_provider_status(): void
+    {
+        $this->fakeProvider([
+            'data' => [
+                'id'           => 'evt-1',
+                'status'       => 'CONFIRMED',
+                'confirmed_at' => now()->toIso8601String(),
+            ],
+        ]);
+
+        Sms4b::waitcall(self::PHONE, 'registration');
+        $id = WaitCall::query()->firstOrFail()->id;
+
+        $result = $this->checkStatus($id);
+
+        $this->assertTrue($result['result']);
+        $this->assertSame('confirmed', $result['status']);
+        $this->assertSame($id, $result['waitcall_id']);
+
+        Http::assertSent(fn ($request) => $request->method() === 'GET'
+            && str_ends_with($request->url(), '/waitcall/confirmations/evt-1'));
+
+        $waitcall = WaitCall::query()->findOrFail($id);
+        $this->assertSame('confirmed', $waitcall->status);
+        $this->assertNotNull($waitcall->confirmed_at);
+        $this->assertNotNull($waitcall->closed_at);
+    }
+
+    public function test_check_status_pending_keeps_record_open(): void
+    {
+        $this->fakeProvider([
+            'data' => ['id' => 'evt-1', 'status' => 'RINGING'],
+        ]);
+
+        Sms4b::waitcall(self::PHONE);
+        $id = WaitCall::query()->firstOrFail()->id;
+
+        $result = $this->checkStatus($id);
+
+        $this->assertTrue($result['result']);
+        $this->assertSame('ringing', $result['status']);
+
+        $waitcall = WaitCall::query()->findOrFail($id);
+        $this->assertSame('ringing', $waitcall->status);
+        $this->assertNull($waitcall->closed_at);
+    }
+
+    public function test_check_status_returns_stored_status_for_terminal_record(): void
+    {
+        $this->fakeProvider();
+        Sms4b::waitcall(self::PHONE);
+        $waitcall = WaitCall::query()->firstOrFail();
+        $waitcall->forceFill(['status' => 'confirmed', 'closed_at' => now()])->save();
+
+        // Повторный fake() сбрасывает историю запросов, чтобы проверить, что GET не ушёл.
+        Http::fake();
+
+        $result = $this->checkStatus($waitcall->id);
+
+        $this->assertTrue($result['result']);
+        $this->assertSame('confirmed', $result['status']);
+        $this->assertSame($waitcall->id, $result['waitcall_id']);
+        Http::assertNothingSent();
+    }
+
+    public function test_check_status_returns_false_when_event_id_missing(): void
+    {
+        $this->fakeProvider();
+        Sms4b::waitcall(self::PHONE);
+        $waitcall = WaitCall::query()->firstOrFail();
+        $waitcall->forceFill(['event_id' => null])->save();
+
+        Http::fake();
+
+        $result = $this->checkStatus($waitcall->id);
+
+        $this->assertFalse($result['result']);
+        $this->assertNull($result['status']);
+        $this->assertSame($waitcall->id, $result['waitcall_id']);
+        Http::assertNothingSent();
+    }
+
+    public function test_check_status_returns_false_on_provider_error(): void
+    {
+        $this->fakeProvider();
+        Sms4b::waitcall(self::PHONE);
+        $waitcall = WaitCall::query()->firstOrFail();
+
+        Http::fake(['*/evt-1' => Http::response(['error' => 'internal'], 500)]);
+
+        $result = $this->checkStatus($waitcall->id);
+
+        $this->assertFalse($result['result']);
+        $this->assertNull($result['status']);
+
+        $waitcall->refresh();
+        $this->assertSame('pending', $waitcall->status);
+        $this->assertNull($waitcall->closed_at);
+    }
+
+    public function test_check_status_does_not_overwrite_record_closed_concurrently(): void
+    {
+        // «Пока идёт HTTP-запрос статуса», запись закрывается вебхуком.
+        $this->fakeProvider(function () {
+            WaitCall::query()->update([
+                'status'    => 'confirmed',
+                'closed_at' => now(),
+            ]);
+
+            return ['data' => ['id' => 'evt-1', 'status' => 'PENDING']];
+        });
+
+        Sms4b::waitcall(self::PHONE);
+        $id = WaitCall::query()->firstOrFail()->id;
+
+        $result = $this->checkStatus($id);
+
+        $this->assertTrue($result['result']);
+        $this->assertSame('confirmed', $result['status']);
+
+        $waitcall = WaitCall::query()->findOrFail($id);
+        $this->assertSame('confirmed', $waitcall->status);
+        $this->assertNotNull($waitcall->closed_at);
+    }
+
+    public function test_check_status_throws_for_unknown_record(): void
+    {
+        $this->expectException(Sms4bException::class);
+
+        $this->checkStatus(self::EXTERNAL_ID);
+    }
+
+    private function checkStatus(string $id): array
+    {
+        return Sms4b::checkWaitCallStatus($id);
+    }
+
+    /**
+     * @param array|callable|null $status Ответ эндпоинта проверки статуса (data целиком) или null.
+     */
+    private function fakeProvider(array|callable|null $status = null, int $statusCode = 200): void
+    {
+        Http::fake(function ($request) use ($status, $statusCode) {
+            if ($request->method() === 'GET') {
+                if ($status === null) {
+                    return Http::response(['error' => 'unexpected status request'], 500);
+                }
+
+                $body = is_callable($status) ? $status($request) : $status;
+
+                return Http::response($body, $statusCode);
+            }
+
+            return Http::response([
+                'data' => [
+                    'id'         => 'evt-1',
+                    'call_to'    => '78005553535',
+                    'status'     => 'PENDING',
+                    'expires_at' => now()->addMinutes(5)->toIso8601String(),
+                ],
+            ], 201);
+        });
     }
 }
