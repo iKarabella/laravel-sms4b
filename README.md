@@ -52,6 +52,23 @@ try {
 }
 ```
 
+## Методы
+
+Отправка СМС:
+```php
+Sms4b::sendSms($phone, $message);
+```
+
+Инициализация подтверждения номера телефона по звонку:
+```php
+Sms4b::waitcall($phone);
+```
+
+Запрос статуса инициализированного WaitCall в Sms4B:
+```php
+Sms4b::checkWaitCallStatus($waitcall_id);
+```
+
 Вместо фасада можно внедрять `Karabella\Sms4b\Sms4bService` либо контракты
 `Contracts\SmsSender` и `Contracts\PhoneVerifier`.
 
